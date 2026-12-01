@@ -1,0 +1,697 @@
+{
+  "month": "2026-11",
+  "generated_at": "2026-12-01T16:49:07.716Z",
+  "events": [
+    {
+      "id": "20362988532",
+      "type": "IssuesEvent",
+      "actor": {
+        "id": 10162465,
+        "login": "Bowrna",
+        "display_login": "Bowrna",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/Bowrna",
+        "avatar_url": "https://avatars.githubusercontent.com/u/10162465?"
+      },
+      "repo": {
+        "id": 1864194,
+        "name": "frappe/frappe",
+        "url": "https://api.github.com/repos/frappe/frappe"
+      },
+      "payload": {
+        "action": "unassigned",
+        "issue": {
+          "url": "https://api.github.com/repos/frappe/frappe/issues/41087",
+          "repository_url": "https://api.github.com/repos/frappe/frappe",
+          "labels_url": "https://api.github.com/repos/frappe/frappe/issues/41087/labels{/name}",
+          "comments_url": "https://api.github.com/repos/frappe/frappe/issues/41087/comments",
+          "events_url": "https://api.github.com/repos/frappe/frappe/issues/41087/events",
+          "html_url": "https://github.com/frappe/frappe/issues/41087",
+          "id": 4935465289,
+          "node_id": "I_kwDOABxyAs8AAAABJi05SQ",
+          "number": 41087,
+          "title": "Bug: Sentry events from background jobs are silently lost on worker exit",
+          "user": {
+            "login": "sameer55chauhan",
+            "id": 48860013,
+            "node_id": "MDQ6VXNlcjQ4ODYwMDEz",
+            "avatar_url": "https://avatars.githubusercontent.com/u/48860013?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/sameer55chauhan",
+            "html_url": "https://github.com/sameer55chauhan",
+            "followers_url": "https://api.github.com/users/sameer55chauhan/followers",
+            "following_url": "https://api.github.com/users/sameer55chauhan/following{/other_user}",
+            "gists_url": "https://api.github.com/users/sameer55chauhan/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/sameer55chauhan/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/sameer55chauhan/subscriptions",
+            "organizations_url": "https://api.github.com/users/sameer55chauhan/orgs",
+            "repos_url": "https://api.github.com/users/sameer55chauhan/repos",
+            "events_url": "https://api.github.com/users/sameer55chauhan/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/sameer55chauhan/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "labels": [
+            {
+              "id": 42903585,
+              "node_id": "MDU6TGFiZWw0MjkwMzU4NQ==",
+              "url": "https://api.github.com/repos/frappe/frappe/labels/bug",
+              "name": "bug",
+              "color": "e11d21",
+              "default": true,
+              "description": null,
+              "archived_at": null,
+              "archived_by": null
+            }
+          ],
+          "state": "open",
+          "locked": false,
+          "assignees": [],
+          "milestone": null,
+          "comments": 0,
+          "created_at": "2026-07-21T04:37:28Z",
+          "updated_at": "2026-11-17T07:18:32Z",
+          "closed_at": null,
+          "assignee": null,
+          "issue_field_values": [],
+          "type": null,
+          "active_lock_reason": null,
+          "sub_issues_summary": {
+            "total": 0,
+            "completed": 0,
+            "percent_completed": 0
+          },
+          "issue_dependencies_summary": {
+            "blocked_by": 0,
+            "total_blocked_by": 0,
+            "blocking": 0,
+            "total_blocking": 0
+          },
+          "body": "## Description of the issue\n\nErrors raised inside **background jobs are not delivered to Sentry**, even though `FRAPPE_SENTRY_DSN` is configured and `enable_telemetry` is on. The same errors, when raised during a normal HTTP request, are reported correctly.\n\nThe root cause is the RQ work-horse lifecycle. Each job runs in a forked work-horse process that terminates with `os._exit()` (see `rq/worker.py` → `main_work_horse`). `os._exit()` bypasses interpreter shutdown, so **`atexit` handlers never run**. Because that atexit hook is skipped, any event captured late in a job (e.g. via `frappe.log_error()` → `frappe.utils.sentry.capture_exception()`) is still sitting in the transport queue when the process is killed, and is silently lost.\n\nAI was able to find the same bug in posthog: Frappe already fixed this exact class of bug for the PostHog telemetry client by explicitly flushing before the job ends (`frappe.job.after_job.add(flush_telemetry)`, see PR #31821 and the original commit `16aa414f`, Sentry was never given the equivalent flush.\n\n## Context information (for bug reports)\n\n**Output of `bench version`**\n```\nfrappe 15.8.1\n```\n- sentry-sdk: 1.45.1\n- rq: 1.15.1\n- Python: 3.14.2\n\n## Steps to reproduce the issue\n\n1. Configure Sentry for the site and enable telemetry:\n   - Export `FRAPPE_SENTRY_DSN=<your real DSN>` in the environment of the **worker** process (Procfile / supervisor / systemd), not just the web process.\n   - Set **System Settings → Enable Telemetry** = checked.\n2. Add a whitelisted method that logs an error and enqueues a background job that also logs an error:\n   ```python\n   # <app>/api_test.py\n   import frappe\n\n   @frappe.whitelist(methods=[\"GET\"])\n   def schedule_api_call_short():\n        frappe.log_error(\"Error from API call\")          # delivered to Sentry (web process)\n        frappe.enqueue(\"frappe.api_test.process_repair_orders\")\n\n   def process_repair_orders():\n        sleep(5)  # Simulate a long-running task\n        frappe.log_error(\"Processing in the background.\")  # NOT delivered to Sentry\n   ```\n3. Call the endpoint (`/api/method/frappe.api_test.schedule_api_call_short`) and let a background worker process the queued job.\n4. Check the Sentry dashboard.\nError Log:\n\n<img width=\"1780\" height=\"291\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/0e3bc6bb-0027-4f92-b9aa-d89b1cd929f5\" />\n\nSentry:\n<img width=\"1878\" height=\"432\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/4be5dcc0-be32-4468-9cc4-73720777c62f\" />\n\n### Observed result\n\nOnly the **web-side** event (\"Error from API call\") appears in Sentry. The **background-job** event (\"Processing in the background.\") is missing. The error *is* written to the local Error Log doctype, confirming `log_error()` ran — only the Sentry delivery is lost.\n\n### Expected result\n\nBoth events should appear in Sentry. Errors logged inside background jobs must be flushed to Sentry before the work-horse exits, exactly as they are for HTTP requests.\n\n### Stacktrace / full error message\n\n```\n(No traceback — this is a silent event-loss bug, not a crash. The event is\ncaptured into the Sentry transport queue and discarded when the forked\nwork-horse process calls os._exit() without running atexit flush handlers.)\n```\n\n## Additional information\n\n- **Suggested fix (mirrors the PostHog fix):**\n Check fix on https://github.com/sameer55chauhan/frappe/tree/fix-sentry-background-worker-not-publishing-events (forked from version-15-hotfix)\n OR\n register an explicit flush on `frappe.job.after_job` when an event is captured in a job context, so the transport queue is drained before the job finishes:\n  ```python\n  # frappe/utils/sentry.py\n  def flush(timeout: int = 10) -> None:\n      with suppress(Exception):\n          if client := Hub.current.client:\n              client.flush(timeout=timeout)\n\n  # inside capture_exception(), after the event is captured:\n  if frappe.job:\n      frappe.job.after_job.add(flush)\n  ```\n  `after_job` callbacks run in `execute_job`'s `finally` block, i.e. before the work-horse `os._exit()`, so the queued event is guaranteed to be sent.\n- **Install method:** bench (development setup), Linux.\n\n## After fix\n- Same 2 Error Logs as above\n- Sentry:\n\n<img width=\"1880\" height=\"494\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/7b101199-1333-4d0d-a312-207bc6af3972\" />",
+          "reactions": {
+            "url": "https://api.github.com/repos/frappe/frappe/issues/41087/reactions",
+            "total_count": 0,
+            "+1": 0,
+            "-1": 0,
+            "laugh": 0,
+            "hooray": 0,
+            "confused": 0,
+            "heart": 0,
+            "rocket": 0,
+            "eyes": 0
+          },
+          "timeline_url": "https://api.github.com/repos/frappe/frappe/issues/41087/timeline",
+          "performed_via_github_app": null,
+          "state_reason": null,
+          "pinned_comment": null
+        },
+        "assignee": null,
+        "assignees": []
+      },
+      "public": true,
+      "created_at": "2026-11-17T07:18:34Z",
+      "org": {
+        "id": 836974,
+        "login": "frappe",
+        "gravatar_id": "",
+        "url": "https://api.github.com/orgs/frappe",
+        "avatar_url": "https://avatars.githubusercontent.com/u/836974?"
+      }
+    },
+    {
+      "id": "20362979472",
+      "type": "IssuesEvent",
+      "actor": {
+        "id": 10162465,
+        "login": "Bowrna",
+        "display_login": "Bowrna",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/Bowrna",
+        "avatar_url": "https://avatars.githubusercontent.com/u/10162465?"
+      },
+      "repo": {
+        "id": 1864194,
+        "name": "frappe/frappe",
+        "url": "https://api.github.com/repos/frappe/frappe"
+      },
+      "payload": {
+        "action": "assigned",
+        "issue": {
+          "url": "https://api.github.com/repos/frappe/frappe/issues/41087",
+          "repository_url": "https://api.github.com/repos/frappe/frappe",
+          "labels_url": "https://api.github.com/repos/frappe/frappe/issues/41087/labels{/name}",
+          "comments_url": "https://api.github.com/repos/frappe/frappe/issues/41087/comments",
+          "events_url": "https://api.github.com/repos/frappe/frappe/issues/41087/events",
+          "html_url": "https://github.com/frappe/frappe/issues/41087",
+          "id": 4935465289,
+          "node_id": "I_kwDOABxyAs8AAAABJi05SQ",
+          "number": 41087,
+          "title": "Bug: Sentry events from background jobs are silently lost on worker exit",
+          "user": {
+            "login": "sameer55chauhan",
+            "id": 48860013,
+            "node_id": "MDQ6VXNlcjQ4ODYwMDEz",
+            "avatar_url": "https://avatars.githubusercontent.com/u/48860013?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/sameer55chauhan",
+            "html_url": "https://github.com/sameer55chauhan",
+            "followers_url": "https://api.github.com/users/sameer55chauhan/followers",
+            "following_url": "https://api.github.com/users/sameer55chauhan/following{/other_user}",
+            "gists_url": "https://api.github.com/users/sameer55chauhan/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/sameer55chauhan/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/sameer55chauhan/subscriptions",
+            "organizations_url": "https://api.github.com/users/sameer55chauhan/orgs",
+            "repos_url": "https://api.github.com/users/sameer55chauhan/repos",
+            "events_url": "https://api.github.com/users/sameer55chauhan/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/sameer55chauhan/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "labels": [
+            {
+              "id": 42903585,
+              "node_id": "MDU6TGFiZWw0MjkwMzU4NQ==",
+              "url": "https://api.github.com/repos/frappe/frappe/labels/bug",
+              "name": "bug",
+              "color": "e11d21",
+              "default": true,
+              "description": null,
+              "archived_at": null,
+              "archived_by": null
+            }
+          ],
+          "state": "open",
+          "locked": false,
+          "assignees": [],
+          "milestone": null,
+          "comments": 0,
+          "created_at": "2026-07-21T04:37:28Z",
+          "updated_at": "2026-11-17T07:18:32Z",
+          "closed_at": null,
+          "assignee": null,
+          "issue_field_values": [],
+          "type": null,
+          "active_lock_reason": null,
+          "sub_issues_summary": {
+            "total": 0,
+            "completed": 0,
+            "percent_completed": 0
+          },
+          "issue_dependencies_summary": {
+            "blocked_by": 0,
+            "total_blocked_by": 0,
+            "blocking": 0,
+            "total_blocking": 0
+          },
+          "body": "## Description of the issue\n\nErrors raised inside **background jobs are not delivered to Sentry**, even though `FRAPPE_SENTRY_DSN` is configured and `enable_telemetry` is on. The same errors, when raised during a normal HTTP request, are reported correctly.\n\nThe root cause is the RQ work-horse lifecycle. Each job runs in a forked work-horse process that terminates with `os._exit()` (see `rq/worker.py` → `main_work_horse`). `os._exit()` bypasses interpreter shutdown, so **`atexit` handlers never run**. Because that atexit hook is skipped, any event captured late in a job (e.g. via `frappe.log_error()` → `frappe.utils.sentry.capture_exception()`) is still sitting in the transport queue when the process is killed, and is silently lost.\n\nAI was able to find the same bug in posthog: Frappe already fixed this exact class of bug for the PostHog telemetry client by explicitly flushing before the job ends (`frappe.job.after_job.add(flush_telemetry)`, see PR #31821 and the original commit `16aa414f`, Sentry was never given the equivalent flush.\n\n## Context information (for bug reports)\n\n**Output of `bench version`**\n```\nfrappe 15.8.1\n```\n- sentry-sdk: 1.45.1\n- rq: 1.15.1\n- Python: 3.14.2\n\n## Steps to reproduce the issue\n\n1. Configure Sentry for the site and enable telemetry:\n   - Export `FRAPPE_SENTRY_DSN=<your real DSN>` in the environment of the **worker** process (Procfile / supervisor / systemd), not just the web process.\n   - Set **System Settings → Enable Telemetry** = checked.\n2. Add a whitelisted method that logs an error and enqueues a background job that also logs an error:\n   ```python\n   # <app>/api_test.py\n   import frappe\n\n   @frappe.whitelist(methods=[\"GET\"])\n   def schedule_api_call_short():\n        frappe.log_error(\"Error from API call\")          # delivered to Sentry (web process)\n        frappe.enqueue(\"frappe.api_test.process_repair_orders\")\n\n   def process_repair_orders():\n        sleep(5)  # Simulate a long-running task\n        frappe.log_error(\"Processing in the background.\")  # NOT delivered to Sentry\n   ```\n3. Call the endpoint (`/api/method/frappe.api_test.schedule_api_call_short`) and let a background worker process the queued job.\n4. Check the Sentry dashboard.\nError Log:\n\n<img width=\"1780\" height=\"291\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/0e3bc6bb-0027-4f92-b9aa-d89b1cd929f5\" />\n\nSentry:\n<img width=\"1878\" height=\"432\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/4be5dcc0-be32-4468-9cc4-73720777c62f\" />\n\n### Observed result\n\nOnly the **web-side** event (\"Error from API call\") appears in Sentry. The **background-job** event (\"Processing in the background.\") is missing. The error *is* written to the local Error Log doctype, confirming `log_error()` ran — only the Sentry delivery is lost.\n\n### Expected result\n\nBoth events should appear in Sentry. Errors logged inside background jobs must be flushed to Sentry before the work-horse exits, exactly as they are for HTTP requests.\n\n### Stacktrace / full error message\n\n```\n(No traceback — this is a silent event-loss bug, not a crash. The event is\ncaptured into the Sentry transport queue and discarded when the forked\nwork-horse process calls os._exit() without running atexit flush handlers.)\n```\n\n## Additional information\n\n- **Suggested fix (mirrors the PostHog fix):**\n Check fix on https://github.com/sameer55chauhan/frappe/tree/fix-sentry-background-worker-not-publishing-events (forked from version-15-hotfix)\n OR\n register an explicit flush on `frappe.job.after_job` when an event is captured in a job context, so the transport queue is drained before the job finishes:\n  ```python\n  # frappe/utils/sentry.py\n  def flush(timeout: int = 10) -> None:\n      with suppress(Exception):\n          if client := Hub.current.client:\n              client.flush(timeout=timeout)\n\n  # inside capture_exception(), after the event is captured:\n  if frappe.job:\n      frappe.job.after_job.add(flush)\n  ```\n  `after_job` callbacks run in `execute_job`'s `finally` block, i.e. before the work-horse `os._exit()`, so the queued event is guaranteed to be sent.\n- **Install method:** bench (development setup), Linux.\n\n## After fix\n- Same 2 Error Logs as above\n- Sentry:\n\n<img width=\"1880\" height=\"494\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/7b101199-1333-4d0d-a312-207bc6af3972\" />",
+          "reactions": {
+            "url": "https://api.github.com/repos/frappe/frappe/issues/41087/reactions",
+            "total_count": 0,
+            "+1": 0,
+            "-1": 0,
+            "laugh": 0,
+            "hooray": 0,
+            "confused": 0,
+            "heart": 0,
+            "rocket": 0,
+            "eyes": 0
+          },
+          "timeline_url": "https://api.github.com/repos/frappe/frappe/issues/41087/timeline",
+          "performed_via_github_app": null,
+          "state_reason": null,
+          "pinned_comment": null
+        },
+        "assignee": {
+          "login": "Bowrna",
+          "id": 10162465,
+          "node_id": "MDQ6VXNlcjEwMTYyNDY1",
+          "avatar_url": "https://avatars.githubusercontent.com/u/10162465?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/Bowrna",
+          "html_url": "https://github.com/Bowrna",
+          "followers_url": "https://api.github.com/users/Bowrna/followers",
+          "following_url": "https://api.github.com/users/Bowrna/following{/other_user}",
+          "gists_url": "https://api.github.com/users/Bowrna/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/Bowrna/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/Bowrna/subscriptions",
+          "organizations_url": "https://api.github.com/users/Bowrna/orgs",
+          "repos_url": "https://api.github.com/users/Bowrna/repos",
+          "events_url": "https://api.github.com/users/Bowrna/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/Bowrna/received_events",
+          "type": "User",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "assignees": [
+          {
+            "login": "Bowrna",
+            "id": 10162465,
+            "node_id": "MDQ6VXNlcjEwMTYyNDY1",
+            "avatar_url": "https://avatars.githubusercontent.com/u/10162465?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/Bowrna",
+            "html_url": "https://github.com/Bowrna",
+            "followers_url": "https://api.github.com/users/Bowrna/followers",
+            "following_url": "https://api.github.com/users/Bowrna/following{/other_user}",
+            "gists_url": "https://api.github.com/users/Bowrna/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/Bowrna/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/Bowrna/subscriptions",
+            "organizations_url": "https://api.github.com/users/Bowrna/orgs",
+            "repos_url": "https://api.github.com/users/Bowrna/repos",
+            "events_url": "https://api.github.com/users/Bowrna/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/Bowrna/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          }
+        ]
+      },
+      "public": true,
+      "created_at": "2026-11-17T07:18:30Z",
+      "org": {
+        "id": 836974,
+        "login": "frappe",
+        "gravatar_id": "",
+        "url": "https://api.github.com/orgs/frappe",
+        "avatar_url": "https://avatars.githubusercontent.com/u/836974?"
+      }
+    },
+    {
+      "id": "20362206158",
+      "type": "IssueCommentEvent",
+      "actor": {
+        "id": 10162465,
+        "login": "Bowrna",
+        "display_login": "Bowrna",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/Bowrna",
+        "avatar_url": "https://avatars.githubusercontent.com/u/10162465?"
+      },
+      "repo": {
+        "id": 1276466300,
+        "name": "RupeeFund/RupeeFund",
+        "url": "https://api.github.com/repos/RupeeFund/RupeeFund"
+      },
+      "payload": {
+        "action": "created",
+        "issue": {
+          "url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67",
+          "repository_url": "https://api.github.com/repos/RupeeFund/RupeeFund",
+          "labels_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/labels{/name}",
+          "comments_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/comments",
+          "events_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/events",
+          "html_url": "https://github.com/RupeeFund/RupeeFund/issues/67",
+          "id": 6417794154,
+          "node_id": "I_kwDOTBVUfM8AAAABfofEag",
+          "number": 67,
+          "title": "Not receiving email after signing up",
+          "user": {
+            "login": "Bowrna",
+            "id": 10162465,
+            "node_id": "MDQ6VXNlcjEwMTYyNDY1",
+            "avatar_url": "https://avatars.githubusercontent.com/u/10162465?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/Bowrna",
+            "html_url": "https://github.com/Bowrna",
+            "followers_url": "https://api.github.com/users/Bowrna/followers",
+            "following_url": "https://api.github.com/users/Bowrna/following{/other_user}",
+            "gists_url": "https://api.github.com/users/Bowrna/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/Bowrna/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/Bowrna/subscriptions",
+            "organizations_url": "https://api.github.com/users/Bowrna/orgs",
+            "repos_url": "https://api.github.com/users/Bowrna/repos",
+            "events_url": "https://api.github.com/users/Bowrna/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/Bowrna/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "labels": [
+            {
+              "id": 11299512204,
+              "node_id": "LA_kwDOTBVUfM8AAAACoYDfjA",
+              "url": "https://api.github.com/repos/RupeeFund/RupeeFund/labels/bug",
+              "name": "bug",
+              "color": "d73a4a",
+              "default": true,
+              "description": "Something isn't working",
+              "archived_at": null,
+              "archived_by": null
+            }
+          ],
+          "state": "closed",
+          "locked": false,
+          "assignees": [],
+          "milestone": null,
+          "comments": 2,
+          "created_at": "2026-11-16T09:01:38Z",
+          "updated_at": "2026-11-19T03:43:13Z",
+          "closed_at": "2026-11-19T03:43:13Z",
+          "assignee": null,
+          "issue_field_values": [],
+          "type": null,
+          "active_lock_reason": null,
+          "sub_issues_summary": {
+            "total": 0,
+            "completed": 0,
+            "percent_completed": 0
+          },
+          "issue_dependencies_summary": {
+            "blocked_by": 0,
+            "total_blocked_by": 0,
+            "blocking": 0,
+            "total_blocking": 0
+          },
+          "body": "### What happened\n\nI have signed up with details to rupeefund.org but I don't receive any email afterwards to proceed further and setup autopay\n\n### What you expected\n\nReceive an email and complete the autopay\n\n### Steps to reproduce\n\n1. Press \"i am interested\" in rupeefund.org and fill in the sign up form with details.\n2. Press signup\n\n### Browser and device\n\n_No response_",
+          "reactions": {
+            "url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/reactions",
+            "total_count": 0,
+            "+1": 0,
+            "-1": 0,
+            "laugh": 0,
+            "hooray": 0,
+            "confused": 0,
+            "heart": 0,
+            "rocket": 0,
+            "eyes": 0
+          },
+          "timeline_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/timeline",
+          "performed_via_github_app": null,
+          "state_reason": "completed",
+          "pinned_comment": null
+        },
+        "comment": {
+          "url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/comments/6941312197",
+          "html_url": "https://github.com/RupeeFund/RupeeFund/issues/67#issuecomment-6941312197",
+          "issue_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67",
+          "id": 6941312197,
+          "node_id": "IC_kwDOTBVUfM8AAAABnbwExQ",
+          "user": {
+            "login": "Bowrna",
+            "id": 10162465,
+            "node_id": "MDQ6VXNlcjEwMTYyNDY1",
+            "avatar_url": "https://avatars.githubusercontent.com/u/10162465?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/Bowrna",
+            "html_url": "https://github.com/Bowrna",
+            "followers_url": "https://api.github.com/users/Bowrna/followers",
+            "following_url": "https://api.github.com/users/Bowrna/following{/other_user}",
+            "gists_url": "https://api.github.com/users/Bowrna/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/Bowrna/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/Bowrna/subscriptions",
+            "organizations_url": "https://api.github.com/users/Bowrna/orgs",
+            "repos_url": "https://api.github.com/users/Bowrna/repos",
+            "events_url": "https://api.github.com/users/Bowrna/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/Bowrna/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "created_at": "2026-11-17T07:08:30Z",
+          "updated_at": "2026-11-17T07:08:30Z",
+          "body": "It says you are on the list. May be its some sort of queuing system at backend and a moderator allows to setup a upi autopay. I am not sure. I have tried few times so far but i haven't received anything so far.",
+          "pin": null,
+          "reactions": {
+            "url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/comments/6941312197/reactions",
+            "total_count": 0,
+            "+1": 0,
+            "-1": 0,
+            "laugh": 0,
+            "hooray": 0,
+            "confused": 0,
+            "heart": 0,
+            "rocket": 0,
+            "eyes": 0
+          },
+          "performed_via_github_app": null,
+          "minimized": null
+        }
+      },
+      "public": true,
+      "created_at": "2026-11-17T07:08:30Z",
+      "org": {
+        "id": 332966095,
+        "login": "RupeeFund",
+        "gravatar_id": "",
+        "url": "https://api.github.com/orgs/RupeeFund",
+        "avatar_url": "https://avatars.githubusercontent.com/u/332966095?"
+      }
+    },
+    {
+      "id": "20246597949",
+      "type": "IssuesEvent",
+      "actor": {
+        "id": 10162465,
+        "login": "Bowrna",
+        "display_login": "Bowrna",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/Bowrna",
+        "avatar_url": "https://avatars.githubusercontent.com/u/10162465?"
+      },
+      "repo": {
+        "id": 1276466300,
+        "name": "RupeeFund/RupeeFund",
+        "url": "https://api.github.com/repos/RupeeFund/RupeeFund"
+      },
+      "payload": {
+        "action": "labeled",
+        "issue": {
+          "url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67",
+          "repository_url": "https://api.github.com/repos/RupeeFund/RupeeFund",
+          "labels_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/labels{/name}",
+          "comments_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/comments",
+          "events_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/events",
+          "html_url": "https://github.com/RupeeFund/RupeeFund/issues/67",
+          "id": 6417794154,
+          "node_id": "I_kwDOTBVUfM8AAAABfofEag",
+          "number": 67,
+          "title": "Not receiving email after signing up",
+          "user": {
+            "login": "Bowrna",
+            "id": 10162465,
+            "node_id": "MDQ6VXNlcjEwMTYyNDY1",
+            "avatar_url": "https://avatars.githubusercontent.com/u/10162465?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/Bowrna",
+            "html_url": "https://github.com/Bowrna",
+            "followers_url": "https://api.github.com/users/Bowrna/followers",
+            "following_url": "https://api.github.com/users/Bowrna/following{/other_user}",
+            "gists_url": "https://api.github.com/users/Bowrna/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/Bowrna/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/Bowrna/subscriptions",
+            "organizations_url": "https://api.github.com/users/Bowrna/orgs",
+            "repos_url": "https://api.github.com/users/Bowrna/repos",
+            "events_url": "https://api.github.com/users/Bowrna/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/Bowrna/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "labels": [
+            {
+              "id": 11299512204,
+              "node_id": "LA_kwDOTBVUfM8AAAACoYDfjA",
+              "url": "https://api.github.com/repos/RupeeFund/RupeeFund/labels/bug",
+              "name": "bug",
+              "color": "d73a4a",
+              "default": true,
+              "description": "Something isn't working",
+              "archived_at": null,
+              "archived_by": null
+            }
+          ],
+          "state": "closed",
+          "locked": false,
+          "assignees": [],
+          "milestone": null,
+          "comments": 2,
+          "created_at": "2026-11-16T09:01:38Z",
+          "updated_at": "2026-11-19T03:43:13Z",
+          "closed_at": "2026-11-19T03:43:13Z",
+          "assignee": null,
+          "issue_field_values": [],
+          "type": null,
+          "active_lock_reason": null,
+          "sub_issues_summary": {
+            "total": 0,
+            "completed": 0,
+            "percent_completed": 0
+          },
+          "issue_dependencies_summary": {
+            "blocked_by": 0,
+            "total_blocked_by": 0,
+            "blocking": 0,
+            "total_blocking": 0
+          },
+          "body": "### What happened\n\nI have signed up with details to rupeefund.org but I don't receive any email afterwards to proceed further and setup autopay\n\n### What you expected\n\nReceive an email and complete the autopay\n\n### Steps to reproduce\n\n1. Press \"i am interested\" in rupeefund.org and fill in the sign up form with details.\n2. Press signup\n\n### Browser and device\n\n_No response_",
+          "reactions": {
+            "url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/reactions",
+            "total_count": 0,
+            "+1": 0,
+            "-1": 0,
+            "laugh": 0,
+            "hooray": 0,
+            "confused": 0,
+            "heart": 0,
+            "rocket": 0,
+            "eyes": 0
+          },
+          "timeline_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/timeline",
+          "performed_via_github_app": null,
+          "state_reason": "completed",
+          "pinned_comment": null
+        },
+        "label": {
+          "id": 11299512204,
+          "node_id": "LA_kwDOTBVUfM8AAAACoYDfjA",
+          "url": "https://api.github.com/repos/RupeeFund/RupeeFund/labels/bug",
+          "name": "bug",
+          "color": "d73a4a",
+          "default": true,
+          "description": "Something isn't working",
+          "archived_at": null,
+          "archived_by": null
+        },
+        "labels": [
+          {
+            "id": 11299512204,
+            "node_id": "LA_kwDOTBVUfM8AAAACoYDfjA",
+            "url": "https://api.github.com/repos/RupeeFund/RupeeFund/labels/bug",
+            "name": "bug",
+            "color": "d73a4a",
+            "default": true,
+            "description": "Something isn't working",
+            "archived_at": null,
+            "archived_by": null
+          }
+        ]
+      },
+      "public": true,
+      "created_at": "2026-11-16T09:01:39Z",
+      "org": {
+        "id": 332966095,
+        "login": "RupeeFund",
+        "gravatar_id": "",
+        "url": "https://api.github.com/orgs/RupeeFund",
+        "avatar_url": "https://avatars.githubusercontent.com/u/332966095?"
+      }
+    },
+    {
+      "id": "20246597782",
+      "type": "IssuesEvent",
+      "actor": {
+        "id": 10162465,
+        "login": "Bowrna",
+        "display_login": "Bowrna",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/Bowrna",
+        "avatar_url": "https://avatars.githubusercontent.com/u/10162465?"
+      },
+      "repo": {
+        "id": 1276466300,
+        "name": "RupeeFund/RupeeFund",
+        "url": "https://api.github.com/repos/RupeeFund/RupeeFund"
+      },
+      "payload": {
+        "action": "opened",
+        "issue": {
+          "url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67",
+          "repository_url": "https://api.github.com/repos/RupeeFund/RupeeFund",
+          "labels_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/labels{/name}",
+          "comments_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/comments",
+          "events_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/events",
+          "html_url": "https://github.com/RupeeFund/RupeeFund/issues/67",
+          "id": 6417794154,
+          "node_id": "I_kwDOTBVUfM8AAAABfofEag",
+          "number": 67,
+          "title": "Not receiving email after signing up",
+          "user": {
+            "login": "Bowrna",
+            "id": 10162465,
+            "node_id": "MDQ6VXNlcjEwMTYyNDY1",
+            "avatar_url": "https://avatars.githubusercontent.com/u/10162465?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/Bowrna",
+            "html_url": "https://github.com/Bowrna",
+            "followers_url": "https://api.github.com/users/Bowrna/followers",
+            "following_url": "https://api.github.com/users/Bowrna/following{/other_user}",
+            "gists_url": "https://api.github.com/users/Bowrna/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/Bowrna/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/Bowrna/subscriptions",
+            "organizations_url": "https://api.github.com/users/Bowrna/orgs",
+            "repos_url": "https://api.github.com/users/Bowrna/repos",
+            "events_url": "https://api.github.com/users/Bowrna/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/Bowrna/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "labels": [
+            {
+              "id": 11299512204,
+              "node_id": "LA_kwDOTBVUfM8AAAACoYDfjA",
+              "url": "https://api.github.com/repos/RupeeFund/RupeeFund/labels/bug",
+              "name": "bug",
+              "color": "d73a4a",
+              "default": true,
+              "description": "Something isn't working",
+              "archived_at": null,
+              "archived_by": null
+            }
+          ],
+          "state": "closed",
+          "locked": false,
+          "assignees": [],
+          "milestone": null,
+          "comments": 2,
+          "created_at": "2026-11-16T09:01:38Z",
+          "updated_at": "2026-11-19T03:43:13Z",
+          "closed_at": "2026-11-19T03:43:13Z",
+          "assignee": null,
+          "issue_field_values": [],
+          "type": null,
+          "active_lock_reason": null,
+          "sub_issues_summary": {
+            "total": 0,
+            "completed": 0,
+            "percent_completed": 0
+          },
+          "issue_dependencies_summary": {
+            "blocked_by": 0,
+            "total_blocked_by": 0,
+            "blocking": 0,
+            "total_blocking": 0
+          },
+          "body": "### What happened\n\nI have signed up with details to rupeefund.org but I don't receive any email afterwards to proceed further and setup autopay\n\n### What you expected\n\nReceive an email and complete the autopay\n\n### Steps to reproduce\n\n1. Press \"i am interested\" in rupeefund.org and fill in the sign up form with details.\n2. Press signup\n\n### Browser and device\n\n_No response_",
+          "reactions": {
+            "url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/reactions",
+            "total_count": 0,
+            "+1": 0,
+            "-1": 0,
+            "laugh": 0,
+            "hooray": 0,
+            "confused": 0,
+            "heart": 0,
+            "rocket": 0,
+            "eyes": 0
+          },
+          "timeline_url": "https://api.github.com/repos/RupeeFund/RupeeFund/issues/67/timeline",
+          "performed_via_github_app": null,
+          "state_reason": "completed",
+          "pinned_comment": null
+        }
+      },
+      "public": true,
+      "created_at": "2026-11-16T09:01:39Z",
+      "org": {
+        "id": 332966095,
+        "login": "RupeeFund",
+        "gravatar_id": "",
+        "url": "https://api.github.com/orgs/RupeeFund",
+        "avatar_url": "https://avatars.githubusercontent.com/u/332966095?"
+      }
+    }
+  ]
+}
